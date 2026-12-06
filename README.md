@@ -7,7 +7,10 @@ the Black–Scholes closed form, Monte Carlo simulation, a Crank–Nicolson PDE 
 physics-informed neural network — and shows that they agree, with each method's error
 behaving as theory predicts. American options, which have no closed form, are priced
 three ways (binomial tree, Longstaff–Schwartz Monte Carlo, Crank–Nicolson with early
-exercise) and checked against each other.
+exercise) and checked against each other. The Monte Carlo pricer is also written in
+C++17 and called from Python through pybind11: streaming, multithreaded and
+reproducible for any thread count, it is about 2× faster than vectorised NumPy on one
+core and about 10× on eight, and runs 10⁹ paths in constant memory.
 
 | Method | Idea | Error behaviour |
 |---|---|---|
@@ -24,6 +27,11 @@ python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev,pinn]"   # drop ",pinn" to skip PyTorch; the PINN tests are then skipped
 pytest
 ```
+
+Installing compiles the C++ extension (`pricing._mc_cpp`) with CMake through
+scikit-build-core; it needs a C++17 compiler (Xcode command-line tools on macOS, g++ on
+Linux). CMake and pybind11 are fetched by pip. After editing the C++ sources, run the
+`pip install -e .` line again to rebuild.
 
 ## Usage
 
@@ -51,6 +59,9 @@ am.binomial_price(**put)                           # 4.486704  (BBSR tree, 1000 
 am.lsm_price(**put, n_paths=100_000, seed=1)       # MCResult, 50 exercise dates
 fd.price(**put, option_type="put", american=True)  # Crank–Nicolson with early exercise
 am.exercise_boundary(K=40, T=1.0, r=0.06, sigma=0.20)  # critical spot S*(t)
+
+from pricing import monte_carlo_cpp as mc_cpp      # same interface as mc.price, in C++
+mc_cpp.price(**params, n_paths=10**8, method="control", seed=1)  # n_threads=0: all cores
 ```
 
 The Black–Scholes functions accept NumPy arrays and broadcast over their inputs.
@@ -73,12 +84,14 @@ European call, S = 100, K = 100, T = 1, r = 0.05, σ = 0.25. Closed-form price *
 | Monte Carlo (plain) | 1,000,000 paths | 12.333860 | 2.1e-03 | 1.9e-02 | 15.0 ms |
 | Monte Carlo (antithetic) | 100,000 paths | 12.334919 | 1.1e-03 | 4.3e-02 | 1.1 ms |
 | Monte Carlo (antithetic) | 1,000,000 paths | 12.335932 | 6.6e-05 | 1.4e-02 | 12.3 ms |
-| Monte Carlo (control) | 100,000 paths | 12.319130 | 1.7e-02 | 2.2e-02 | 2.0 ms |
-| Monte Carlo (control) | 1,000,000 paths | 12.335153 | 8.5e-04 | 7.1e-03 | 23.6 ms |
+| Monte Carlo (control) | 100,000 paths | 12.319130 | 1.7e-02 | 2.2e-02 | 1.9 ms |
+| Monte Carlo (control) | 1,000,000 paths | 12.335153 | 8.5e-04 | 7.1e-03 | 24.2 ms |
+| Monte Carlo C++ (control) | 1,000,000 paths, 1 thread | 12.334383 | 1.6e-03 | 7.1e-03 | 12.2 ms |
+| Monte Carlo C++ (control) | 1,000,000 paths, all threads | 12.334383 | 1.6e-03 | 7.1e-03 | 2.6 ms |
 | Crank–Nicolson | 200 × 100 grid | 12.331862 | 4.1e-03 | — | 1.8 ms |
-| Crank–Nicolson | 400 × 200 grid | 12.334965 | 1.0e-03 | — | 4.1 ms |
+| Crank–Nicolson | 400 × 200 grid | 12.334965 | 1.0e-03 | — | 4.4 ms |
 | Crank–Nicolson | 1600 × 800 grid | 12.335934 | 6.5e-05 | — | 31.0 ms |
-| PINN | trained once (2.0 min) | 12.331636 | 4.4e-03 | — | 98 µs |
+| PINN | trained once (2.0 min) | 12.331636 | 4.4e-03 | — | 95 µs |
 
 _Timings: best of 5 runs, Python 3.11.5 on arm64. Monte Carlo seed 2026; its error is one random draw, the standard error is the expected size._
 <!-- RESULTS:END -->
@@ -161,6 +174,34 @@ a different place relative to the nodes each time; BBSR smooths and extrapolates
 Tests also check that an American call on a non-dividend stock equals the European call
 (early exercise is never optimal), and that with r = 0 so does the American put.
 
+### C++ Monte Carlo
+
+<!-- CPP:START -->
+European call, S = 100, K = 100, T = 1, r = 0.05, σ = 0.25; control-variate estimator in both. Speed-ups are relative to NumPy.
+
+| Paths | NumPy | C++, 1 thread | C++, all threads | Speed-up, 1 thread | Speed-up, all threads | NumPy peak memory |
+|---:|---:|---:|---:|---:|---:|---:|
+| 10⁴ | 249 µs | 146 µs | 146 µs | 1.7× | 1.7× | 562 kB |
+| 10⁵ | 2.0 ms | 1.2 ms | 869 µs | 1.6× | 2.3× | 5.6 MB |
+| 10⁶ | 24.0 ms | 12.2 ms | 2.6 ms | 2.0× | 9.1× | 56 MB |
+| 10⁷ | 252.7 ms | 121.5 ms | 23.3 ms | 2.1× | 10.9× | 560 MB |
+| 10⁸ | — | 1.24 s | 232.9 ms | — | — | ~5.6 GB (not run) |
+| 10⁹ | — | 12.32 s | 2.44 s | — | — | ~56 GB (not run) |
+
+With 10⁹ paths the C++ price is 12.33592 ± 2.2e-04 (closed form 12.33600). It keeps only running moments per chunk of 65,536 paths (15,259 × 48 bytes ≈ 732 kB), while NumPy holds about 56 bytes per path.
+
+_Timings: best of 5 runs (2 above 10⁷ paths), Python 3.11.5 on arm64 with 8 cores._
+<!-- CPP:END -->
+
+![C++ vs NumPy runtime and thread scaling](benchmarks/figures/cpp_benchmark.png)
+
+On one thread C++ gains about 2×, not 10–100×: the NumPy version is already vectorised
+(exact terminal sampling, no time loop), so its work happens in compiled code too. C++
+wins by fusing the pass (no N-length temporaries) and loses some of that back to the
+cost of `exp`. The larger gains come from threads and memory. Scaling is close to linear
+up to four threads, the M2's performance cores; its four efficiency cores add less.
+Standard errors match NumPy's to within 1%, since the estimators are the same.
+
 ## How each method works
 
 **Black–Scholes closed form** ([`pricing/black_scholes.py`](pricing/black_scholes.py)).
@@ -229,16 +270,45 @@ where the interest earned on K outweighs the remaining optionality.
   standard error is honest; the European payoff is a control variate.
 - *Crank–Nicolson with projection:* after each time step set V = max(V, payoff).
 
+**Monte Carlo in C++** ([`cpp/mc.cpp`](cpp/mc.cpp), [`cpp/normal.hpp`](cpp/normal.hpp),
+Python wrapper [`pricing/monte_carlo_cpp.py`](pricing/monte_carlo_cpp.py)).
+The same three estimators, computed in one streaming pass:
+
+- *Chunks and seeding.* Paths are split into chunks of 65,536. Each chunk has its own
+  `std::mt19937_64`, seeded from (seed, chunk index) with `std::seed_seq`, and threads
+  take chunks from an atomic counter. Chunk results are merged in chunk order, so a seed
+  gives bit-identical prices on 1 or 8 threads.
+- *Running moments.* Each chunk keeps sums of y, x, y², x², xy, shifted by constants near
+  their means to avoid cancellation, and converts them to means and centred
+  (co-)moments. Chunks combine with the exact pairwise update of Chan, Golub & LeVeque.
+  The control-variate coefficient b = C_xy/C_xx and the variance of y − b(x − S) follow
+  from the merged moments, so memory use does not grow with N.
+- *Normals.* A 256-layer Marsaglia–Tsang ziggurat: about 99% of draws cost one table
+  lookup, a multiply and a compare, with an out-of-line path for the wedges and the tail.
+  It is roughly twice as fast as libc++'s `std::normal_distribution` (polar method).
+  Normals are drawn 256 at a time ahead of the pricing loop, so the CPU overlaps the
+  `exp` calls instead of waiting on the generator.
+- *Bindings.* pybind11 releases the GIL during the computation; invalid input raises
+  `ValueError` from C++ as well as from the Python wrapper.
+
+Tests check the closed form lies inside the confidence interval, that prices and
+standard errors agree with the NumPy version, thread-count invariance, 1/√N scaling,
+the deterministic limits T = 0 and σ = 0, and a 10⁸-path run.
+
 ## Layout
 
 ```
 pricing/       black_scholes.py, monte_carlo.py, finite_difference.py, pinn.py (+ weights/),
-               american.py
+               american.py, monte_carlo_cpp.py (wrapper for the C++ extension _mc_cpp)
+cpp/           mc.hpp/mc.cpp (C++ Monte Carlo), normal.hpp (ziggurat), bindings.cpp (pybind11)
 tests/         pytest suite (run on every push by GitHub Actions)
 benchmarks/    run_benchmarks.py (everything), mc_convergence.py, fd_convergence.py,
-               train_pinn.py, pinn_benchmark.py, american_benchmark.py
+               train_pinn.py, pinn_benchmark.py, american_benchmark.py, cpp_benchmark.py
+CMakeLists.txt build for the C++ extension (driven by scikit-build-core from pyproject.toml)
 ```
 
 ## Next
 
-- Monte Carlo pricer in C++ via pybind11.
+- Implied volatility solver (Newton with a bisection fallback).
+- Monte Carlo Greeks (pathwise and likelihood-ratio).
+- Heston stochastic volatility by Monte Carlo, reusing the C++ path engine.

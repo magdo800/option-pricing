@@ -1,11 +1,11 @@
 [build-system]
-requires = ["setuptools>=68"]
-build-backend = "setuptools.build_meta"
+requires = ["scikit-build-core>=0.10", "pybind11>=2.12"]
+build-backend = "scikit_build_core.build"
 
 [project]
 name = "option-pricing"
 version = "0.1.0"
-description = "European option pricing: Black-Scholes, Monte Carlo, finite differences and a PINN."
+description = "European and American option pricing: Black-Scholes, Monte Carlo (Python and C++), finite differences and a PINN."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.24", "scipy>=1.10"]
@@ -14,11 +14,11 @@ dependencies = ["numpy>=1.24", "scipy>=1.10"]
 dev = ["pytest>=7", "matplotlib>=3.7"]
 pinn = ["torch>=2.1"]
 
-[tool.setuptools]
-packages = ["pricing"]
-
-[tool.setuptools.package-data]
-pricing = ["weights/*.pt"]
+[tool.scikit-build]
+minimum-version = "build-system.requires"
+build-dir = "build/{wheel_tag}"
+wheel.packages = ["pricing"]
+cmake.build-type = "Release"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

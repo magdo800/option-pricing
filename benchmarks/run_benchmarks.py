@@ -1,4 +1,4 @@
-"""Run all benchmarks: results tables, strike-comparison, American and convergence plots.
+"""Run all benchmarks: results tables, strike-comparison, American, C++ and convergence plots.
 
 Writes ``benchmarks/results.md``, rewrites the table between the RESULTS markers in
 README.md, and saves figures to ``benchmarks/figures/``.
@@ -24,8 +24,10 @@ import numpy as np
 from pricing import black_scholes as bs
 from pricing import finite_difference as fd
 from pricing import monte_carlo as mc
+from pricing import monte_carlo_cpp as mc_cpp
 
 import american_benchmark
+import cpp_benchmark
 import fd_convergence
 import mc_convergence
 
@@ -42,6 +44,7 @@ README = ROOT / "README.md"
 RESULTS_MARKERS = ("<!-- RESULTS:START -->", "<!-- RESULTS:END -->")
 PINN_MARKERS = ("<!-- PINN:START -->", "<!-- PINN:END -->")
 AMERICAN_MARKERS = ("<!-- AMERICAN:START -->", "<!-- AMERICAN:END -->")
+CPP_MARKERS = ("<!-- CPP:START -->", "<!-- CPP:END -->")
 
 CASE = dict(S=100.0, K=100.0, T=1.0, r=0.05, sigma=0.25)
 SEED = 2026
@@ -81,6 +84,13 @@ def results_table() -> str:
             fn = lambda method=method, n=n: mc.price(**CASE, n_paths=n, method=method, seed=SEED)
             res = fn()
             rows.append((f"Monte Carlo ({method})", f"{n:,} paths", res.price, res.std_error, time_call(fn)))
+
+    for n_threads, label in ((1, "1 thread"), (0, "all threads")):
+        fn = lambda n_threads=n_threads: mc_cpp.price(
+            **CASE, n_paths=1_000_000, method="control", seed=SEED, n_threads=n_threads
+        )
+        res = fn()
+        rows.append(("Monte Carlo C++ (control)", f"1,000,000 paths, {label}", res.price, res.std_error, time_call(fn)))
 
     for n_space, n_time in ((200, 100), (400, 200), (1600, 800)):
         fn = lambda n_space=n_space, n_time=n_time: fd.price(**CASE, n_space=n_space, n_time=n_time)
@@ -189,6 +199,7 @@ def main() -> None:
         update_readme(pinn_benchmark.main(), PINN_MARKERS)
 
     update_readme(american_benchmark.main(), AMERICAN_MARKERS)
+    update_readme(cpp_benchmark.main(), CPP_MARKERS)
 
     if not args.skip_convergence:
         mc_convergence.main()
