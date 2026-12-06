@@ -2,23 +2,24 @@
 
 [![tests](https://github.com/magdo800/option-pricing/actions/workflows/tests.yml/badge.svg)](https://github.com/magdo800/option-pricing/actions/workflows/tests.yml)
 
-A small, tested Python library that prices European options three independent ways —
-the Black–Scholes closed form, Monte Carlo simulation and a Crank–Nicolson PDE solver —
-and shows that they agree, with each method's error behaving exactly as theory predicts.
+A small, tested Python library that prices European options four independent ways —
+the Black–Scholes closed form, Monte Carlo simulation, a Crank–Nicolson PDE solver and a
+physics-informed neural network — and shows that they agree, with each method's error
+behaving as theory predicts.
 
 | Method | Idea | Error behaviour |
 |---|---|---|
 | Black–Scholes formula | Exact closed-form price and Greeks | Reference answer |
 | Monte Carlo | Simulate terminal prices, average discounted payoffs | Statistical, ∝ N^(-1/2) |
 | Crank–Nicolson | Solve the Black–Scholes PDE backwards on a grid | Discretisation, ∝ Δx² + Δt² |
-| Physics-informed neural network | Network trained to satisfy the PDE | _planned_ |
+| Physics-informed neural network | One network, trained on the PDE alone, prices across a range of volatilities | Approximation + optimisation |
 
 ## Install and test
 
 ```bash
 git clone git@github.com:magdo800/option-pricing.git && cd option-pricing
 python -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev]"
+pip install -e ".[dev,pinn]"   # drop ",pinn" to skip PyTorch; the PINN tests are then skipped
 pytest
 ```
 
@@ -37,6 +38,10 @@ res.price, res.std_error, (res.ci_low, res.ci_high)
 
 sol = fd.solve(**params, option_type="call", n_space=400, n_time=200)
 sol.price, sol.delta, sol.gamma, sol.theta
+
+from pricing import pinn
+model = pinn.load()                                # shipped weights, trained at r = 0.05
+pinn.price(model, S=42, K=40, T=0.5, sigma=0.20)   # also arrays; option_type="put"
 ```
 
 The Black–Scholes functions accept NumPy arrays and broadcast over their inputs.
@@ -56,14 +61,15 @@ European call, S = 100, K = 100, T = 1, r = 0.05, σ = 0.25. Closed-form price *
 |---|---|---:|---:|---:|---:|
 | Black–Scholes | closed form | 12.335999 | — | — | 52 µs |
 | Monte Carlo (plain) | 100,000 paths | 12.304399 | 3.2e-02 | 5.8e-02 | 1.3 ms |
-| Monte Carlo (plain) | 1,000,000 paths | 12.333860 | 2.1e-03 | 1.9e-02 | 15.3 ms |
+| Monte Carlo (plain) | 1,000,000 paths | 12.333860 | 2.1e-03 | 1.9e-02 | 15.0 ms |
 | Monte Carlo (antithetic) | 100,000 paths | 12.334919 | 1.1e-03 | 4.3e-02 | 1.1 ms |
-| Monte Carlo (antithetic) | 1,000,000 paths | 12.335932 | 6.6e-05 | 1.4e-02 | 12.4 ms |
+| Monte Carlo (antithetic) | 1,000,000 paths | 12.335932 | 6.6e-05 | 1.4e-02 | 12.3 ms |
 | Monte Carlo (control) | 100,000 paths | 12.319130 | 1.7e-02 | 2.2e-02 | 2.0 ms |
-| Monte Carlo (control) | 1,000,000 paths | 12.335153 | 8.5e-04 | 7.1e-03 | 23.7 ms |
+| Monte Carlo (control) | 1,000,000 paths | 12.335153 | 8.5e-04 | 7.1e-03 | 23.6 ms |
 | Crank–Nicolson | 200 × 100 grid | 12.331862 | 4.1e-03 | — | 1.8 ms |
 | Crank–Nicolson | 400 × 200 grid | 12.334965 | 1.0e-03 | — | 4.1 ms |
-| Crank–Nicolson | 1600 × 800 grid | 12.335934 | 6.5e-05 | — | 30.7 ms |
+| Crank–Nicolson | 1600 × 800 grid | 12.335934 | 6.5e-05 | — | 31.0 ms |
+| PINN | trained once (2.0 min) | 12.331636 | 4.4e-03 | — | 98 µs |
 
 _Timings: best of 5 runs, Python 3.11.5 on arm64. Monte Carlo seed 2026; its error is one random draw, the standard error is the expected size._
 <!-- RESULTS:END -->
@@ -91,6 +97,34 @@ per halving). Without Rannacher smoothing, large time steps let the payoff kink 
 strike produce badly wrong gammas; two implicit start-up steps remove the problem.
 
 ![Finite-difference convergence](benchmarks/figures/fd_convergence.png)
+
+### Physics-informed neural network
+
+<!-- PINN:START -->
+Domain: S/K ∈ [0.5, 2], T ∈ [0.02, 1], σ ∈ [0.1, 0.5], r = 0.05 (51,850 test points, K = 100). Training: **2.0 min** on a laptop CPU.
+
+| PINN error vs closed form | Value |
+|---|---:|
+| Mean absolute error | 0.015 |
+| Median absolute error | 0.010 |
+| Max absolute error | 0.178 |
+| Mean relative error (price > 1) | 0.15% |
+| 99th-percentile relative error (price > 1) | 2.04% |
+
+| Method | Time per price |
+|---|---:|
+| Black–Scholes (vectorised) | 0.1 µs |
+| PINN (batch) | 0.4 µs |
+| Crank–Nicolson (400 × 200, one solve per option) | 4.2 ms |
+| Monte Carlo (control, 100k paths) | 2.0 ms |
+
+Once trained, the PINN is ~10,719× faster per price than a Crank–Nicolson solve, so its 2.0 min of training pays off after ~28,284 prices. Caveats: one Crank–Nicolson solve prices every spot on its grid for a given (T, σ), so the gap shrinks when many spots share an expiry and volatility; the PINN is less accurate than Crank–Nicolson (errors ~10⁻³ on the default grid), roughly on a par with 100k-path Monte Carlo; and it is slower than the closed form, which is what you would use for this model in practice. The PINN's value is in problems with no closed form, where one network covers a whole parameter range.
+<!-- PINN:END -->
+
+![PINN accuracy](benchmarks/figures/pinn_accuracy.png)
+
+The error is largest at low volatility near the strike, where the solution has its
+sharpest features. Retrain with `python benchmarks/train_pinn.py`.
 
 ## How each method works
 
@@ -127,16 +161,32 @@ replaces the first two steps with four fully implicit half-steps, which do. Each
 a tridiagonal solve. Delta and gamma come from a cubic spline through the grid; theta is
 read off the PDE.
 
+**Physics-informed neural network** ([`pricing/pinn.py`](pricing/pinn.py)).
+A tanh network takes (S/K, T, σ), so one trained model is a *solution bundle* covering a
+whole range of volatilities; the loss is the mean squared PDE residual (computed with
+autograd) at random collocation points plus a far-field boundary penalty, with no price
+data. Training is Adam with a cosine learning-rate schedule, then L-BFGS rounds on fresh
+points. Puts follow exactly from put–call parity.
+
+The payoff kink is the crux. Autograd sees a zero second derivative on both sides of a
+ReLU, so "payoff + network" converges to the zero-volatility price, whose residual
+vanishes almost everywhere. A smooth network with a soft payoff loss cannot resolve the
+kink either (spectral bias). The fix is singularity subtraction: write
+V/K = B + T·N, where B is the normal-model (Bachelier) call, which equals the payoff at
+expiry and solves the heat equation exactly. Its Black–Scholes residual is then bounded,
+the network N learns a smooth remainder, and the payoff holds exactly by construction.
+B is not the Black–Scholes price; the network learns the difference from the PDE.
+
 ## Layout
 
 ```
-pricing/       black_scholes.py, monte_carlo.py, finite_difference.py
+pricing/       black_scholes.py, monte_carlo.py, finite_difference.py, pinn.py (+ weights/)
 tests/         pytest suite (run on every push by GitHub Actions)
-benchmarks/    run_benchmarks.py (table + strike plot), mc_convergence.py, fd_convergence.py
+benchmarks/    run_benchmarks.py (everything), mc_convergence.py, fd_convergence.py,
+               train_pinn.py, pinn_benchmark.py
 ```
 
 ## Next
 
-- Physics-informed neural network with volatility as an input, compared against the closed form.
 - American put (binomial tree / Longstaff–Schwartz).
 - Monte Carlo pricer in C++ via pybind11.

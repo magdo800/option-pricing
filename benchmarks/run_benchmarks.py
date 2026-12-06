@@ -28,11 +28,18 @@ from pricing import monte_carlo as mc
 import fd_convergence
 import mc_convergence
 
+try:
+    import pinn_benchmark
+    from pricing import pinn
+except ImportError:  # PyTorch not installed: skip the PINN parts
+    pinn = pinn_benchmark = None
+
 ROOT = Path(__file__).resolve().parent.parent
 FIGURES = Path(__file__).parent / "figures"
 RESULTS_FILE = Path(__file__).parent / "results.md"
 README = ROOT / "README.md"
-START_MARKER, END_MARKER = "<!-- RESULTS:START -->", "<!-- RESULTS:END -->"
+RESULTS_MARKERS = ("<!-- RESULTS:START -->", "<!-- RESULTS:END -->")
+PINN_MARKERS = ("<!-- PINN:START -->", "<!-- PINN:END -->")
 
 CASE = dict(S=100.0, K=100.0, T=1.0, r=0.05, sigma=0.25)
 SEED = 2026
@@ -76,6 +83,13 @@ def results_table() -> str:
     for n_space, n_time in ((200, 100), (400, 200), (1600, 800)):
         fn = lambda n_space=n_space, n_time=n_time: fd.price(**CASE, n_space=n_space, n_time=n_time)
         rows.append(("Crank–Nicolson", f"{n_space} × {n_time} grid", fn(), None, time_call(fn)))
+
+    if pinn is not None:
+        model = pinn.load()
+        minutes = pinn.training_info()["training_seconds"] / 60
+        params = dict(S=CASE["S"], K=CASE["K"], T=CASE["T"], sigma=CASE["sigma"])
+        fn = lambda: pinn.price(model, **params)
+        rows.append(("PINN", f"trained once ({minutes:.1f} min)", fn(), None, time_call(fn)))
 
     lines = [
         f"European call, S = {CASE['S']:g}, K = {CASE['K']:g}, T = {CASE['T']:g}, "
@@ -147,13 +161,15 @@ def strike_comparison_plot() -> Path:
     return path
 
 
-def update_readme(table: str) -> None:
+def update_readme(content: str, markers: tuple[str, str]) -> None:
+    """Replace the text between a pair of marker comments in README.md."""
+    start_marker, end_marker = markers
     text = README.read_text()
-    start, end = text.find(START_MARKER), text.find(END_MARKER)
+    start, end = text.find(start_marker), text.find(end_marker)
     if start == -1 or end == -1:
-        print("README has no RESULTS markers; table not inserted.", file=sys.stderr)
+        print(f"README has no {start_marker} markers; section not updated.", file=sys.stderr)
         return
-    README.write_text(text[: start + len(START_MARKER)] + "\n" + table + "\n" + text[end:])
+    README.write_text(text[: start + len(start_marker)] + "\n" + content + "\n" + text[end:])
 
 
 def main() -> None:
@@ -164,8 +180,11 @@ def main() -> None:
     table = results_table()
     print(table)
     RESULTS_FILE.write_text(table + "\n")
-    update_readme(table)
+    update_readme(table, RESULTS_MARKERS)
     print(f"\nSaved {strike_comparison_plot()}")
+
+    if pinn_benchmark is not None:
+        update_readme(pinn_benchmark.main(), PINN_MARKERS)
 
     if not args.skip_convergence:
         mc_convergence.main()
