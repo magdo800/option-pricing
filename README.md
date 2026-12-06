@@ -5,7 +5,9 @@
 A small, tested Python library that prices European options four independent ways —
 the Black–Scholes closed form, Monte Carlo simulation, a Crank–Nicolson PDE solver and a
 physics-informed neural network — and shows that they agree, with each method's error
-behaving as theory predicts.
+behaving as theory predicts. American options, which have no closed form, are priced
+three ways (binomial tree, Longstaff–Schwartz Monte Carlo, Crank–Nicolson with early
+exercise) and checked against each other.
 
 | Method | Idea | Error behaviour |
 |---|---|---|
@@ -42,6 +44,13 @@ sol.price, sol.delta, sol.gamma, sol.theta
 from pricing import pinn
 model = pinn.load()                                # shipped weights, trained at r = 0.05
 pinn.price(model, S=42, K=40, T=0.5, sigma=0.20)   # also arrays; option_type="put"
+
+from pricing import american as am
+put = dict(S=36, K=40, T=1.0, r=0.06, sigma=0.20)
+am.binomial_price(**put)                           # 4.486704  (BBSR tree, 1000 steps)
+am.lsm_price(**put, n_paths=100_000, seed=1)       # MCResult, 50 exercise dates
+fd.price(**put, option_type="put", american=True)  # Crank–Nicolson with early exercise
+am.exercise_boundary(K=40, T=1.0, r=0.06, sigma=0.20)  # critical spot S*(t)
 ```
 
 The Black–Scholes functions accept NumPy arrays and broadcast over their inputs.
@@ -126,6 +135,32 @@ Once trained, the PINN is ~10,719× faster per price than a Crank–Nicolson sol
 The error is largest at low volatility near the strike, where the solution has its
 sharpest features. Retrain with `python benchmarks/train_pinn.py`.
 
+### American put
+
+<!-- AMERICAN:START -->
+American put, K = 40, r = 0.06 (the Longstaff–Schwartz test grid). Reference: BBSR tree with 20,000 steps. Tree: BBSR, 1000 steps. Crank–Nicolson: 800 × 800 grid with projection. LSM: 100,000 paths, 50 exercise dates a year, cubic basis, independent regression paths.
+
+| S | σ | T | European | American (ref.) | Early-ex. premium | Tree error | CN error | LSM (± s.e.) |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 36 | 0.2 | 1 | 3.8443 | **4.4867** | 0.6424 | +2.9e-05 | -6.4e-04 | 4.4784 ± 0.0076 |
+| 36 | 0.2 | 2 | 3.7630 | **4.8483** | 1.0853 | +8.1e-05 | -1.1e-03 | 4.8283 ± 0.0093 |
+| 36 | 0.4 | 1 | 6.7114 | **7.1090** | 0.3976 | +3.7e-05 | -6.7e-04 | 7.1120 ± 0.0121 |
+| 40 | 0.2 | 1 | 2.0664 | **2.3196** | 0.2532 | +2.5e-05 | -4.5e-04 | 2.3118 ± 0.0060 |
+| 44 | 0.2 | 1 | 1.0169 | **1.1130** | 0.0960 | +1.1e-05 | -2.8e-04 | 1.1095 ± 0.0040 |
+| 44 | 0.4 | 2 | 5.2020 | **5.6467** | 0.4447 | +3.9e-05 | -9.6e-04 | 5.6681 ± 0.0122 |
+
+Time per price (median): tree 14 ms, Crank–Nicolson 22 ms, LSM 458 ms. LSM agrees to within about two standard errors. Its expected value sits slightly below the reference, as it should: it prices a Bermudan option (discrete exercise dates) with a regression-estimated, hence suboptimal, exercise rule; one seeded run can land either side.
+<!-- AMERICAN:END -->
+
+![American put](benchmarks/figures/american.png)
+
+Left: the American put is worth more than the European one, and below the critical
+spot S* it equals the payoff K − S (exercise now). Middle: S* rises towards the strike as
+expiry approaches. Right: plain CRR error oscillates with n because the strike falls in
+a different place relative to the nodes each time; BBSR smooths and extrapolates it away.
+Tests also check that an American call on a non-dividend stock equals the European call
+(early exercise is never optimal), and that with r = 0 so does the American put.
+
 ## How each method works
 
 **Black–Scholes closed form** ([`pricing/black_scholes.py`](pricing/black_scholes.py)).
@@ -177,16 +212,33 @@ expiry and solves the heat equation exactly. Its Black–Scholes residual is the
 the network N learns a smooth remainder, and the payoff holds exactly by construction.
 B is not the Black–Scholes price; the network learns the difference from the PDE.
 
+**American options** ([`pricing/american.py`](pricing/american.py)).
+Early exercise turns pricing into an optimal stopping problem: at every date the holder
+compares the payoff from exercising now with the value of waiting, so
+V = max(payoff, continuation value). For a put this is worth doing deep in the money,
+where the interest earned on K outweighs the remaining optionality.
+
+- *Binomial tree (CRR):* the stock moves up by u = e^(σ√Δt) or down by 1/u with
+  risk-neutral probability p = (e^(rΔt) − d)/(u − d); backward induction applies the max
+  at every node. *BBSR* uses the Black–Scholes price on the last step (removing the
+  payoff kink) and Richardson extrapolation 2V(n) − V(n/2).
+- *Longstaff–Schwartz:* simulate paths, then step backwards, estimating the continuation
+  value by least-squares regression of realised discounted cashflows on 1, S/K, (S/K)²,
+  (S/K)³ over in-the-money paths. The exercise rule is fitted on one set of paths and
+  applied to an independent set, so the estimate is biased low (never optimistic) and its
+  standard error is honest; the European payoff is a control variate.
+- *Crank–Nicolson with projection:* after each time step set V = max(V, payoff).
+
 ## Layout
 
 ```
-pricing/       black_scholes.py, monte_carlo.py, finite_difference.py, pinn.py (+ weights/)
+pricing/       black_scholes.py, monte_carlo.py, finite_difference.py, pinn.py (+ weights/),
+               american.py
 tests/         pytest suite (run on every push by GitHub Actions)
 benchmarks/    run_benchmarks.py (everything), mc_convergence.py, fd_convergence.py,
-               train_pinn.py, pinn_benchmark.py
+               train_pinn.py, pinn_benchmark.py, american_benchmark.py
 ```
 
 ## Next
 
-- American put (binomial tree / Longstaff–Schwartz).
 - Monte Carlo pricer in C++ via pybind11.

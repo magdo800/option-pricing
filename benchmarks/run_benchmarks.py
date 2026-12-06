@@ -1,4 +1,4 @@
-"""Run all benchmarks: results table, strike-comparison plot and convergence plots.
+"""Run all benchmarks: results tables, strike-comparison, American and convergence plots.
 
 Writes ``benchmarks/results.md``, rewrites the table between the RESULTS markers in
 README.md, and saves figures to ``benchmarks/figures/``.
@@ -25,6 +25,7 @@ from pricing import black_scholes as bs
 from pricing import finite_difference as fd
 from pricing import monte_carlo as mc
 
+import american_benchmark
 import fd_convergence
 import mc_convergence
 
@@ -40,6 +41,7 @@ RESULTS_FILE = Path(__file__).parent / "results.md"
 README = ROOT / "README.md"
 RESULTS_MARKERS = ("<!-- RESULTS:START -->", "<!-- RESULTS:END -->")
 PINN_MARKERS = ("<!-- PINN:START -->", "<!-- PINN:END -->")
+AMERICAN_MARKERS = ("<!-- AMERICAN:START -->", "<!-- AMERICAN:END -->")
 
 CASE = dict(S=100.0, K=100.0, T=1.0, r=0.05, sigma=0.25)
 SEED = 2026
@@ -185,6 +187,8 @@ def main() -> None:
 
     if pinn_benchmark is not None:
         update_readme(pinn_benchmark.main(), PINN_MARKERS)
+
+    update_readme(american_benchmark.main(), AMERICAN_MARKERS)
 
     if not args.skip_convergence:
         mc_convergence.main()
